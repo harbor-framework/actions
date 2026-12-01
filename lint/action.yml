@@ -1,0 +1,165 @@
+# Run `harbor lint` on the tasks a pull request changes, without running code
+# from the pull request.
+#
+# Use it from a workflow triggered by `pull_request` (never
+# `pull_request_target`) with `permissions: contents: read`.
+#
+# How it stays safe: the pull request's merge commit is checked out on its own,
+# as data, and nothing in it is searched for rules or configuration. Harbor,
+# dataset.toml and the rule files all come from the base commit, in a separate
+# checkout, and `harbor lint --dangerously-trust-dataset --dataset` trusts only
+# that dataset.toml. A changed task must be a real directory, without symlinks
+# that leave it.
+#
+# A task's own [metadata.harbor.lint] settings still apply; changes to them
+# show in the pull request's diff.
+name: Lint Harbor tasks
+description: Run harbor lint on the task directories a pull request changes.
+inputs:
+  tasks:
+    description: >-
+      Glob of task directories, relative to the repository root, such as
+      tasks/* or tasks/*/* for tasks in groups.
+    default: tasks/*
+  dataset:
+    description: The dataset.toml, relative to the repository root, whose rules and settings apply.
+    default: tasks/dataset.toml
+  harbor-version:
+    description: Harbor version to install. Defaults to .github/harbor-version on the base commit.
+    default: ""
+  harbor-package:
+    description: >-
+      Install Harbor from this requirement instead of a release, for example
+      git+https://github.com/harbor-framework/harbor@<commit-sha>. Pin a commit.
+    default: ""
+  args:
+    description: Extra harbor lint arguments, split on whitespace (for example "--select ALL").
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Check the event
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        OS: ${{ runner.os }}
+      run: |
+        if [[ "$EVENT" != pull_request ]]; then
+          echo "lint runs on pull_request events only." >&2
+          exit 1
+        fi
+        # Windows runs programs from the working directory, the checkout.
+        if [[ "$OS" != Linux ]]; then
+          echo "lint runs on Linux runners only." >&2
+          exit 1
+        fi
+
+    - name: Check out the pull request's merge commit
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.sha }}
+        path: .harbor-lint/pr
+        fetch-depth: 2
+        persist-credentials: false
+
+    - name: Find changed tasks
+      id: tasks
+      shell: bash
+      working-directory: .harbor-lint/pr
+      env:
+        TASKS: ${{ inputs.tasks }}
+        DATASET: ${{ inputs.dataset }}
+        LIB: ${{ github.action_path }}/../lib
+      run: |
+        set -euo pipefail
+        # The base commit beside the merge: Harbor's rules and configuration
+        # come only from here. A reused workspace may still have one.
+        git worktree remove --force ../base 2>/dev/null || true
+        git worktree prune
+        git worktree add --quiet --detach ../base HEAD^1
+        if [[ "$DATASET" == /* || "$DATASET" == *..* || ! -f "../base/$DATASET" ]]; then
+          echo "$DATASET is not a file on the base commit." >&2
+          exit 1
+        fi
+        list="$RUNNER_TEMP/harbor-lint-tasks"
+        python3 -I "$LIB/changed_tasks.py" --tasks "$TASKS" --output "$list"
+        echo "count=$(tr -cd '\0' < "$list" | wc -c)" >> "$GITHUB_OUTPUT"
+        echo "list=$list" >> "$GITHUB_OUTPUT"
+
+    - name: Resolve the Harbor version
+      if: steps.tasks.outputs.count != '0'
+      id: version
+      shell: bash
+      working-directory: .harbor-lint/base
+      env:
+        HARBOR_VERSION: ${{ inputs.harbor-version }}
+        HARBOR_PACKAGE: ${{ inputs.harbor-package }}
+      run: |
+        set -euo pipefail
+        if [[ -n "$HARBOR_PACKAGE" ]]; then
+          echo "package=$HARBOR_PACKAGE" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        version="$HARBOR_VERSION"
+        if [[ -z "$version" && -f .github/harbor-version ]]; then
+          version="$(tr -d '[:space:]' < .github/harbor-version)"
+        fi
+        if [[ ! "$version" =~ ^[0-9][0-9A-Za-z.+!-]*$ ]]; then
+          echo "Set the harbor-version input or .github/harbor-version to an exact Harbor version." >&2
+          exit 1
+        fi
+        echo "package=harbor==$version" >> "$GITHUB_OUTPUT"
+
+    - name: Set up uv
+      if: steps.tasks.outputs.count != '0'
+      uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      with:
+        version: "0.13.7"
+        # A cache another pull request workflow saved could replace Harbor.
+        enable-cache: false
+
+    - name: Install Harbor
+      if: steps.tasks.outputs.count != '0'
+      shell: bash
+      env:
+        PACKAGE: ${{ steps.version.outputs.package }}
+      # --no-config: never read uv settings from a checkout.
+      run: uv tool install --no-config --python 3.12 "$PACKAGE"
+
+    - name: Lint changed tasks
+      shell: bash
+      # Paths in annotations are relative to the repository root.
+      working-directory: .harbor-lint/pr
+      env:
+        COUNT: ${{ steps.tasks.outputs.count }}
+        LIST: ${{ steps.tasks.outputs.list }}
+        DATASET: ${{ inputs.dataset }}
+        ARGS: ${{ inputs.args }}
+        LIB: ${{ github.action_path }}/../lib
+      run: |
+        set -euo pipefail
+        if [[ "$COUNT" == "0" ]]; then
+          echo "No changed tasks to lint." | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        mapfile -d '' -t tasks < "$LIST"
+        read -r -d '' -a extra <<< "$ARGS" || true
+        for arg in "${extra[@]}"; do
+          if [[ "$arg" == --json || "$arg" == --output-format* ]]; then
+            echo "The action sets the output format; remove $arg from args." >&2
+            exit 1
+          fi
+        done
+        output="$RUNNER_TEMP/harbor-lint.txt"
+        status=0
+        # The base commit's dataset is trusted, so its rules run. harbor lint
+        # escapes annotations, so task text can't start a workflow command.
+        harbor lint --dangerously-trust-dataset --dataset "../base/$DATASET" \
+          --output-format github "${extra[@]}" -- "${tasks[@]}" \
+          > "$output" || status=$?
+        if [[ "$status" -gt 1 ]]; then
+          exit "$status"  # harbor lint wrote the error to stderr.
+        fi
+        cat "$output"
+        python3 -I "$LIB/summary.py" "$output" "${#tasks[@]}" >> "$GITHUB_STEP_SUMMARY"
+        exit "$status"
