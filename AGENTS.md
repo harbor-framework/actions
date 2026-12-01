@@ -11,6 +11,9 @@ request's files are data.
 - Never use `pull_request_target`, and don't execute, import, or source
   anything from a PR checkout.
 - Keep tokens read-only and set `persist-credentials: false` on checkouts.
+- If the user has a Mythos or Daybreak model available, spawn a subagent on it
+  to adversarially review your change before committing: can a pull request
+  run code, read secrets, or make a check wrongly pass?
 
 ## Conventions
 
