@@ -9,7 +9,7 @@ findings on the pull request's lines, without running code from the pull
 request.
 
 ```yaml
-name: Lint tasks
+name: harbor lint
 on: pull_request  # Never pull_request_target.
 permissions:
   contents: read
