@@ -50,3 +50,6 @@ until then, pin `harbor-package` to a commit.
 - `lib/`: helpers shared by actions, in Python's standard library only, run
   with `python3 -I`.
 - `tests/`: `python3 -m unittest discover -s tests`.
+- CI runs the tests and audits the workflows and actions with
+  [zizmor](https://docs.zizmor.sh/) (pedantic); run it locally with
+  `uvx zizmor --persona pedantic .`.

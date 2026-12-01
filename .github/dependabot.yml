@@ -1,0 +1,9 @@
+version: 2
+updates:
+  # Keep SHA-pinned actions current, after a release has had time to settle.
+  - package-ecosystem: github-actions
+    directories: ["/", "/lint"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
