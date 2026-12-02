@@ -1,5 +1,9 @@
 # Actions
 
+> [!WARNING]
+> This repository is a prototype and not meant for general use yet. Its
+> actions and their inputs may change without notice.
+
 GitHub Actions for [Harbor](https://github.com/harbor-framework/harbor) datasets.
 
 ## `lint`
@@ -17,7 +21,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: stbenjam/actions/lint@<commit-sha>
+      - uses: harbor-framework/actions/lint@<commit-sha>
         with:
           tasks: tasks/*                 # Or tasks/*/* for tasks in groups.
           dataset: tasks/dataset.toml
